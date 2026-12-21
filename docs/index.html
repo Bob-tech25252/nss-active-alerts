@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Active Alerts | Noah Storm Scan</title>
+<style>
+:root{color-scheme:dark;--bg:#0b111b;--line:#2a4056;--mute:#a6b7c8;--ink:#f2f7ff;--blue:#a6e3ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:850px;margin:auto;padding:clamp(22px,6vw,64px) 20px}header{border-bottom:1px solid var(--line);padding-bottom:20px}
+h1{font-size:clamp(2rem,7vw,3.6rem);line-height:1.08;margin:.2em 0 .45em}h2{font-size:1.4rem;margin:.4em 0}
+.eyebrow,.badge{font:700 .82rem ui-monospace,monospace;letter-spacing:.1em;color:var(--blue)}
+.controls{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px}
+a{color:var(--blue)}button{background:#142539;color:var(--ink);border:1px solid #567089;padding:9px 13px;border-radius:7px;font:inherit;cursor:pointer}
+button:disabled{opacity:.55;cursor:wait} :focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+#status{color:var(--mute)}#status.error{color:#ffc58d}.card,.empty{background:#111d2c;border:1px solid var(--line);border-radius:10px;margin:12px 0;padding:18px;overflow-wrap:anywhere}
+.card{border-left:4px solid var(--accent,var(--blue))}.card[data-level=RED]{--accent:#ff9696}.card[data-level=ORANGE]{--accent:#ffbe86}.card[data-level=YELLOW]{--accent:#f8da7e}.card[data-level=GREEN]{--accent:#90e4b0}
+.badge{color:var(--accent,var(--blue))}.message{white-space:pre-wrap}.meta,footer{color:var(--mute);font-size:.9rem}footer{margin-top:24px}
+</style>
+</head>
+<body><main>
+<header><div class="eyebrow">NOAH STORM SCAN</div><h1>Active alerts</h1>
+<div class="controls"><button id="refresh" type="button">Check now</button>
+<a href="https://noah-storm-scan.base44.app/feed">Original NSS feed</a></div></header>
+<p id="status" role="status">Checking the NSS feed…</p>
+<section id="alerts" aria-label="Current alert details"></section>
+<noscript>JavaScript is required. Use the original NSS feed.</noscript>
+<footer>Display refreshes every 3 seconds while open. The feed is checked about once a minute. NSS alerts only. For official Canadian warnings, see <a href="https://weather.gc.ca/">Environment and Climate Change Canada</a>.</footer>
+</main>
+<script src="./config.js"></script>
+<script>
+const list = document.querySelector('#alerts'), status = document.querySelector('#status'),
+      refresh = document.querySelector('#refresh');
+const formatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Etc/GMT+5', dateStyle: 'medium', timeStyle: 'short'
+});
+const mbt = value => formatter.format(new Date(value)) + ' MBT';
+const POLL_MS = 3000;
+let endpoint;
+try {
+  const url = new URL(window.NSS_ALERTS_API || 'unset');
+  if (url.protocol === 'https:' && !url.username && !url.password) endpoint = url.href;
+} catch {}
+let timer, expiryTimer, snapshot;
+function element(tag, value, cls) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  el.textContent = value;
+  return el;
+}
+function draw() {
+  clearTimeout(expiryTimer);
+  const active = snapshot.alerts.filter(a => !a.expiresAt || Date.parse(a.expiresAt) > Date.now());
+  list.replaceChildren();
+  const count = active.length;
+  if (!count) list.append(element('p', 'No active alerts in the NSS feed.', 'empty'));
+  status.textContent = count + (count === 1 ? ' active alert' : ' active alerts') +
+    ' · Feed checked ' + mbt(snapshot.checkedAt);
+  for (const a of active) {
+    const card = element('article', '', 'card');
+    card.dataset.level = a.level;
+    card.append(element('div', a.level ? a.level + ' / ACTIVE' : 'ACTIVE', 'badge'),
+      element('h2', a.headline));
+    if (a.location) card.append(element('p', a.location));
+    if (a.message) card.append(element('p', a.message, 'message'));
+    card.append(element('div', [a.id, a.expiresAt ? 'Expires ' + mbt(a.expiresAt) : 'Expiry not listed'].filter(Boolean).join(' · '), 'meta'));
+    list.append(card);
+  }
+  const nearest = Math.min(...active.filter(a => a.expiresAt).map(a => Date.parse(a.expiresAt)));
+  if (Number.isFinite(nearest)) expiryTimer = setTimeout(draw, Math.max(25, Math.min(2147483647, nearest - Date.now() + 25)));
+}
+async function check() {
+  if (!endpoint) {
+    refresh.disabled = true;
+    status.className = 'error';
+    status.textContent = 'Live feed is not connected. Set the HTTPS bridge URL in config.js.';
+    return;
+  }
+  if (refresh.disabled) return;
+  clearTimeout(timer);
+  refresh.disabled = true;
+  let wait = POLL_MS;
+  try {
+    const response = await fetch(endpoint, {cache:'no-store', credentials:'omit', signal:AbortSignal.timeout(70000)});
+    if (!response.ok) {
+      wait = Math.max(POLL_MS, Number(response.headers.get('Retry-After') || 0) * 1000 || POLL_MS);
+      throw new Error('Feed unavailable');
+    }
+    snapshot = await response.json();
+    status.className = '';
+    draw();
+  } catch {
+    clearTimeout(expiryTimer);
+    snapshot = undefined;
+    list.replaceChildren();
+    status.className = 'error';
+    status.textContent = 'NSS feed unavailable. Active alert status cannot be confirmed.';
+  } finally {
+    refresh.disabled = false;
+    timer = setTimeout(() => { if (!document.hidden) check(); }, wait);
+  }
+}
+refresh.addEventListener('click', check);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+check();
+</script></body></html>
